@@ -24,8 +24,8 @@ android {
         targetSdk 34
         // 语义化版本：major * 10000 + minor * 100 + patch
         // 每次更新必须递增，versionCode 与 versionName 对应
-        versionCode 10107
-        versionName "1.1.7"
+        versionCode 10109
+        versionName "1.1.9"
         resourceConfigurations += ['zh']
     }
 

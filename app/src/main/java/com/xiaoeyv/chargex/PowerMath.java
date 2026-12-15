@@ -256,6 +256,40 @@ public final class PowerMath {
         return (int) mah;
     }
 
+    /**
+     * 官方 BATTERY_PROPERTY_CHARGE_COUNTER -> µAh。
+     * 规范是 µAh，但个别 ROM 实际返回 mAh；有设计容量与电量百分比时按剩余电荷量反推单位。
+     * @return µAh；无效或无法判断返回 -1
+     */
+    public static long officialChargeCounterToUah(int raw, int level, int designMah) {
+        if (raw <= 0) return -1L;
+        if (designMah > 0 && level > 0 && level <= 100) {
+            double expectedMah = designMah * level / 100.0;
+            double asMah = raw;
+            double asUahMah = raw / 1000.0;
+            boolean mahFits = asMah >= expectedMah * 0.25 && asMah <= expectedMah * 4.0;
+            boolean uahFits = asUahMah >= expectedMah * 0.25 && asUahMah <= expectedMah * 4.0;
+            if (mahFits) return raw * 1000L;
+            if (uahFits) return raw;
+            return -1L;
+        }
+        // 缺少设计容量/电量参照时按量级兜底
+        return raw > 20_000 ? raw : raw * 1000L;
+    }
+
+    /**
+     * sysfs charge_counter -> µAh（保留原始精度，不经过 mAh 取整）。
+     * 内核约定是 µAh，个别机型直接给 mAh，分界 20000 与 chargeToMah 一致。
+     * maxReasonableUah > 0 时用于排除把低电量的 µAh 误判成 mAh 的 1000 倍异常值。
+     * @return µAh；无效返回 -1
+     */
+    public static long sysfsChargeCounterToUah(long raw, long maxReasonableUah) {
+        if (raw <= 0L) return -1L;
+        long uah = raw > 20_000L ? raw : raw * 1000L;
+        if (maxReasonableUah > 0L && uah > maxReasonableUah) return -1L;
+        return uah;
+    }
+
     public static String fmt(double v, int digits) {
         if (Double.isNaN(v) || Double.isInfinite(v)) return "";
         return String.format(Locale.US, "%." + digits + "f", v);

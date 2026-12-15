@@ -24,8 +24,9 @@ public final class HealthTracker {
      * v3：持久化 source / sohPct，清掉没有来源字段的旧结论。
      * v4：实测容量与循环/温度模型融合，新增 modelMah / blendedMah / confidence。
      * v5：保存完整样本序列与权重；拔线不再推进会话时钟；结果和会话一次写入。
+     * v6：保存电荷计基准，允许用它跨采样断档补算、解释电量跳变。
      */
-    private static final int SCHEMA = 5;
+    private static final int SCHEMA = 6;
 
     private static final String K_SCORE = "score";
     private static final String K_CAP_PCT = "cap_pct";
@@ -47,6 +48,7 @@ public final class HealthTracker {
     private static final String K_SESS_ANCHOR = "sess_anchor";
     private static final String K_SESS_ADDED = "sess_added";
     private static final String K_SESS_LAST_TS = "sess_last_ts";
+    private static final String K_SESS_CHARGE = "sess_charge";
     private static final String K_SESS_VALUES = "sess_values";
     private static final String K_SESS_WEIGHTS = "sess_weights";
 
@@ -85,7 +87,7 @@ public final class HealthTracker {
                     .remove(K_MODEL_MAH).remove(K_BLENDED_MAH).remove(K_CONFIDENCE)
                     .remove(K_UPDATED_TS).remove(K_PEAK_TEMP)
                     .remove(K_SESS_ANCHOR).remove(K_SESS_ADDED).remove(K_SESS_LAST_TS)
-                    .remove(K_SESS_VALUES).remove(K_SESS_WEIGHTS)
+                    .remove(K_SESS_CHARGE).remove(K_SESS_VALUES).remove(K_SESS_WEIGHTS)
                     .remove("sess_count").remove("sess_sum").remove("sess_last_mah")
                     .putInt(K_SCHEMA, SCHEMA)
                     .apply();
@@ -127,7 +129,8 @@ public final class HealthTracker {
                 prefs.getLong(K_SESS_LAST_TS, 0L),
                 parseIntArray(prefs.getString(K_SESS_VALUES, "")),
                 parseDoubleArray(prefs.getString(K_SESS_WEIGHTS, "")),
-                prefs.getInt("sess_last_mah", -1));
+                prefs.getInt("sess_last_mah", -1),
+                prefs.getLong(K_SESS_CHARGE, Long.MIN_VALUE));
     }
 
     /** 结果与会话写进同一个 Editor，避免两次 apply 之间崩溃导致状态错配。 */
@@ -153,6 +156,7 @@ public final class HealthTracker {
                 .putInt(K_SESS_ANCHOR, session.anchorLevel())
                 .putFloat(K_SESS_ADDED, (float) session.addedMah())
                 .putLong(K_SESS_LAST_TS, session.lastTs())
+                .putLong(K_SESS_CHARGE, session.lastChargeUah())
                 .putString(K_SESS_VALUES, joinInts(session.historyValues()))
                 .putString(K_SESS_WEIGHTS, joinDoubles(session.historyWeights()))
                 .putInt("sess_last_mah", session.estimateCount() == 0 ? -1 : session.averageMah());
@@ -245,8 +249,15 @@ public final class HealthTracker {
         onSample(ts, -1L, ampA, level, charging, healthStatusCode, tempC);
     }
 
+    /** 兼容旧调用：没有电荷计时按电流积分。 */
     public synchronized void onSample(long ts, long elapsedMs, double ampA, int level,
                                       boolean charging, int healthStatusCode, double tempC) {
+        onSample(ts, elapsedMs, ampA, level, charging, healthStatusCode, tempC, Long.MIN_VALUE);
+    }
+
+    public synchronized void onSample(long ts, long elapsedMs, double ampA, int level,
+                                      boolean charging, int healthStatusCode, double tempC,
+                                      long chargeUah) {
         if (healthStatusCode > 0 && healthStatusCode != statusCode) {
             statusCode = healthStatusCode;
             recompute(ts, false);
@@ -259,7 +270,7 @@ public final class HealthTracker {
             }
         }
 
-        int est = session.onSample(ts, elapsedMs, ampA, level, charging);
+        int est = session.onSample(ts, elapsedMs, ampA, level, charging, chargeUah);
         if (est > 0) {
             int avg = session.averageMah();
             result.measuredMah = avg > 0 ? avg : est;

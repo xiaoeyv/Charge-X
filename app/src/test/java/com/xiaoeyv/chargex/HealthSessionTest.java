@@ -53,6 +53,63 @@ public class HealthSessionTest {
     }
 
     @Test
+    public void chargeCounterCoversLongGap() {
+        HealthSession s = new HealthSession();
+        // 50% 锚定，电荷计 2500mAh
+        s.onSample(T0, 2.0, 50, true, 2_500_000L);
+        // 5 分钟断档：按 2A 补进 166.7mAh，电量涨到 53%
+        s.onSample(T0 + 300_000L, 2.0, 53, true, 2_666_667L);
+        assertTrue("断档应由电荷计补算，不能清零", s.progressMah() > 150);
+
+        // 后续继续充到 70%，应能产出一次估计
+        int last = -1;
+        for (int i = 1; i <= 17; i++) {
+            long charge = 2_666_667L + i * 33_333L;
+            int est = s.onSample(T0 + 300_000L + i * 60_000L, 2.0, 53 + i, true, charge);
+            if (est > 0) last = est;
+        }
+        assertTrue("跨断档后应算出容量，实际 " + last, last > 0);
+    }
+
+    @Test
+    public void chargeCounterCoversGapWithFourPercentRise() {
+        HealthSession s = new HealthSession();
+        s.onSample(T0, 2.0, 50, true, 2_500_000L);
+        // 断档 5 分钟电量涨 4 个点（超过 JUMP_THRESHOLD），电荷计证明是真实充电，不能清空
+        s.onSample(T0 + 300_000L, 2.0, 54, true, 2_666_667L);
+        assertTrue("涨超 3 个点的断档也应由电荷计补算", s.progressMah() > 150);
+    }
+
+    @Test
+    public void chargeCounterExplainsSmallLevelJump() {
+        HealthSession s = new HealthSession();
+        s.onSample(T0, 2.0, 50, true, 2_500_000L);
+        // 单帧电量跳 4 个点，电荷计显示充入 166.7mAh（约 4167mAh 满容量），应视为真实充电
+        int est = s.onSample(T0 + 1_000L, 2.0, 54, true, 2_666_667L);
+        assertEquals(-1, est);
+        assertTrue("4 个点的真实跳变不应清掉累计", s.progressMah() > 150);
+    }
+
+    @Test
+    public void chargeCounterExplainsLevelJump() {
+        HealthSession s = new HealthSession();
+        s.onSample(T0, 2.0, 50, true, 2_500_000L);
+        // 电量跳到 67%，但电荷计显示确实充进 1833mAh，应视为真实快充而非校准跳变
+        int est = s.onSample(T0 + 1_000L, 2.0, 67, true, 4_333_333L);
+        assertEquals(-1, est);
+        assertTrue("合理跳变不应清掉累计", s.progressMah() > 1500);
+
+        // 再涨 3 个点即可凑够 20% 窗口
+        int last = -1;
+        for (int i = 1; i <= 3; i++) {
+            long charge = 4_333_333L + i * 100_000L;
+            int r = s.onSample(T0 + 1_000L + i * 60_000L, 2.0, 67 + i, true, charge);
+            if (r > 0) last = r;
+        }
+        assertTrue("跳变后应继续出结果，实际 " + last, last > 0);
+    }
+
+    @Test
     public void dischargeResetsAnchor() {
         HealthSession s = new HealthSession();
         for (int i = 0; i <= 300; i++) {

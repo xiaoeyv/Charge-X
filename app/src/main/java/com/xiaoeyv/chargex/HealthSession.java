@@ -27,6 +27,8 @@ public final class HealthSession {
     public static final int MIN_ADDED_MAH = 40;
     /** 采样间隔超过这个值就认为断档，锚点重来 */
     public static final long MAX_GAP_MS = 60_000L;
+    /** 断档期间能补算的最大电荷量，超过说明电量计跳变而不是真实充电 */
+    public static final double MAX_GAP_CHARGE_MAH = 6_000d;
     /** 低于这个电流视为没在充 */
     public static final double MIN_AMP = 0.05;
 
@@ -52,13 +54,25 @@ public final class HealthSession {
     private long lastTs;
     /** 对应的单调时钟；进程内积分优先用它，跨进程恢复时回退到墙上时钟 */
     private long lastElapsedMs = -1L;
+    /** 上一帧电荷计 µAh，用于跨断档补算和判断电量跳变 */
+    private long lastChargeUah = Long.MIN_VALUE;
     private int lastEstimateMah = -1;
     /** 被离群判据丢掉的次数，用于判断"是误判还是电池真的变了" */
     private int rejected;
 
-    /** 兼容旧调用：没有单调时钟时退化为墙上时钟积分。 */
+    /** 兼容旧调用：没有单调时钟、电荷计时退化为墙上时钟 + 电流积分。 */
     public int onSample(long ts, double ampA, int level, boolean charging) {
-        return onSample(ts, -1L, ampA, level, charging);
+        return onSample(ts, -1L, ampA, level, charging, Long.MIN_VALUE);
+    }
+
+    /** 兼容旧调用：没有单调时钟，但有电荷计。 */
+    public int onSample(long ts, double ampA, int level, boolean charging, long chargeUah) {
+        return onSample(ts, -1L, ampA, level, charging, chargeUah);
+    }
+
+    /** 兼容旧调用：没有电荷计时按电流积分。 */
+    public int onSample(long ts, long elapsedMs, double ampA, int level, boolean charging) {
+        return onSample(ts, elapsedMs, ampA, level, charging, Long.MIN_VALUE);
     }
 
     /**
@@ -67,21 +81,38 @@ public final class HealthSession {
      * @param ts        墙上时钟 ms（仅用于 Gap 检测与持久化恢复）
      * @param elapsedMs 单调时钟 ms；-1 表示不可用，此时退化为墙上时钟积分
      * @param charging  本帧是否处于充电态
+     * @param chargeUah 电荷计 µAh；无效传 Long.MIN_VALUE。用于跨断档补算和解释电量跳变
      * @return 本次新产出的容量估计 mAh；没有则 -1
      */
-    public int onSample(long ts, long elapsedMs, double ampA, int level, boolean charging) {
+    public int onSample(long ts, long elapsedMs, double ampA, int level, boolean charging,
+                        long chargeUah) {
         if (level < 0 || level > 100 || !charging
                 || Double.isNaN(ampA) || ampA <= MIN_AMP) {
             // 充电中断：不累计、也不推进 lastTs。这样拔线再充会按 Gap 判断旧段是否过期。
             lastLevel = level;
+            lastChargeUah = chargeUah > 0 ? chargeUah : Long.MIN_VALUE;
             return -1;
         }
 
+        int levelDeltaFromLast = lastLevel >= 0 ? level - lastLevel : 0;
         // 电量计校准跳变：这一帧的电量增量不是充出来的，锚点整段作废
-        boolean jumped = lastLevel >= 0 && Math.abs(level - lastLevel) > JUMP_THRESHOLD;
+        boolean jumped = lastLevel >= 0 && Math.abs(levelDeltaFromLast) > JUMP_THRESHOLD;
         lastLevel = level;
 
-        if (jumped || lastTs <= 0L || ts < lastTs || ts - lastTs > MAX_GAP_MS) {
+        // 电荷计优先：它能跨过采样断档，也能判断电量跳变是否真的由充电造成。
+        double chargeDeltaMah = Double.NaN;
+        if (chargeUah > 0L && lastChargeUah > 0L && chargeUah >= lastChargeUah) {
+            double delta = (chargeUah - lastChargeUah) / 1000.0;
+            if (delta <= MAX_GAP_CHARGE_MAH) chargeDeltaMah = delta;
+        }
+        lastChargeUah = chargeUah > 0L ? chargeUah : Long.MIN_VALUE;
+
+        boolean chargeExplainsJump = jumped && levelDeltaFromLast > 0
+                && chargeDeltaExplainsLevelDelta(chargeDeltaMah, levelDeltaFromLast);
+        boolean largeGap = lastTs <= 0L || ts < lastTs || ts - lastTs > MAX_GAP_MS;
+        boolean chargeCoversGap = !Double.isNaN(chargeDeltaMah) && chargeDeltaMah > 0d;
+
+        if ((jumped && !chargeExplainsJump) || (largeGap && !chargeCoversGap)) {
             anchorLevel = -1;
             addedMah = 0;
             lastTs = ts;
@@ -109,8 +140,10 @@ public final class HealthSession {
         } else {
             dt = ts - lastTs;
         }
-        // I(A) × t(ms) ÷ 3600 = mAh
-        addedMah += ampA * dt / 3600.0;
+        // 有电荷计就直接用 ΔQ；否则退化为 I(A) × t(ms) ÷ 3600 = mAh
+        addedMah += Double.isNaN(chargeDeltaMah)
+                ? ampA * dt / 3600.0
+                : chargeDeltaMah;
         lastTs = ts;
         lastElapsedMs = elapsedMs > 0 ? elapsedMs : -1L;
 
@@ -146,6 +179,17 @@ public final class HealthSession {
      * 对电量计量化误差的敏感度差一个数量级。这里用「窗口完整度 × 电荷量」
      * 做一个保守权重，权重只影响融合时的占比，不改变单次估计值。
      */
+    /**
+     * 电荷计能否解释这次电量跳变：按 ΔQ/ΔSOC 反推的容量落在可信区间即可。
+     * 不能复用 capacityFromCharge 的 8% 窗口门槛，否则 4~7 个点的真实跳变永远解释不了。
+     */
+    private static boolean chargeDeltaExplainsLevelDelta(double chargeDeltaMah, int levelDelta) {
+        if (Double.isNaN(chargeDeltaMah) || chargeDeltaMah <= 0d || levelDelta <= 0) return false;
+        double cap = chargeDeltaMah * 100.0 / levelDelta;
+        return cap >= HealthEstimator.MIN_CAPACITY_MAH
+                && cap <= HealthEstimator.MAX_CAPACITY_MAH;
+    }
+
     private static double qualityWeight(int delta, double addedMah) {
         double levelFactor = Math.min(1.0, delta / (double) MIN_LEVEL_DELTA);
         double chargeFactor = Math.min(1.0, addedMah / 300.0);
@@ -301,6 +345,7 @@ public final class HealthSession {
         addedMah = 0;
         lastTs = 0L;
         lastElapsedMs = -1L;
+        lastChargeUah = Long.MIN_VALUE;
         clearHistory();
         lastEstimateMah = -1;
     }
@@ -313,6 +358,11 @@ public final class HealthSession {
 
     public long lastTs() {
         return lastTs;
+    }
+
+    /** 持久化用：上一帧电荷计 µAh。 */
+    public long lastChargeUah() {
+        return lastChargeUah;
     }
 
     /** 单调时钟不跨进程恢复，重启后始终从 -1 开始，内部自动回退到墙上时钟。 */
@@ -342,15 +392,24 @@ public final class HealthSession {
         return out;
     }
 
-    /** 新格式：保存完整样本序列与权重，重启后置信度/截尾均值不失真。 */
+    /** 兼容旧调用：没有电荷计快照时按无基准恢复。 */
     public void restoreWithSamples(int anchorLevel, double addedMah, long lastTs,
                                    int[] values, double[] weights, int lastEstimateMah) {
+        restoreWithSamples(anchorLevel, addedMah, lastTs, values, weights,
+                lastEstimateMah, Long.MIN_VALUE);
+    }
+
+    /** 新格式：保存完整样本序列、权重与电荷计基准，重启后不丢测量现场。 */
+    public void restoreWithSamples(int anchorLevel, double addedMah, long lastTs,
+                                   int[] values, double[] weights, int lastEstimateMah,
+                                   long lastChargeUah) {
         this.anchorLevel = (anchorLevel >= ANCHOR_MIN_LEVEL && anchorLevel <= ANCHOR_MAX_LEVEL)
                 ? anchorLevel
                 : -1;
         this.addedMah = addedMah;
         this.lastTs = lastTs;
         this.lastElapsedMs = -1L;
+        this.lastChargeUah = lastChargeUah > 0L ? lastChargeUah : Long.MIN_VALUE;
         this.lastEstimateMah = lastEstimateMah;
         clearHistory();
         if (values == null || weights == null) return;

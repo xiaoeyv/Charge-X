@@ -309,6 +309,38 @@ public class PowerMathTest {
     }
 
     @Test
+    public void officialChargeCounterDetectsMillaAmpHourUnit() {
+        // 规范 µAh：设计 4600mAh、56% 时约 2500mAh
+        assertEquals(2_581_000L,
+                PowerMath.officialChargeCounterToUah(2_581_000, 56, 4600));
+        // 个别 ROM 返回 mAh：同场景为 2581
+        assertEquals(2_581_000L,
+                PowerMath.officialChargeCounterToUah(2581, 56, 4600));
+        // 缺少设计容量参照时按量级兜底
+        assertEquals(4_400_000L,
+                PowerMath.officialChargeCounterToUah(4_400_000, 50, -1));
+        assertEquals(4_400_000L,
+                PowerMath.officialChargeCounterToUah(4400, 50, -1));
+        // 无效值
+        assertEquals(-1L, PowerMath.officialChargeCounterToUah(0, 50, 4600));
+        assertEquals(-1L, PowerMath.officialChargeCounterToUah(-1, 50, 4600));
+        // 两种解释都与剩余电量不符时拒绝，避免猜错 1000 倍
+        assertEquals(-1L, PowerMath.officialChargeCounterToUah(500, 1, 4600));
+    }
+
+    @Test
+    public void sysfsChargeCounterKeepsUahPrecision() {
+        // µAh 原样返回，不经过 mAh 取整
+        assertEquals(4_399_600L, PowerMath.sysfsChargeCounterToUah(4_399_600L, 5_400_000L));
+        // mAh 机型放大 1000 倍
+        assertEquals(4_400_000L, PowerMath.sysfsChargeCounterToUah(4400L, 5_400_000L));
+        // 低电量 µAh 被误按 mAh 解释时，超出合理上限应拒绝
+        assertEquals(-1L, PowerMath.sysfsChargeCounterToUah(15_000L, 5_400_000L));
+        assertEquals(-1L, PowerMath.sysfsChargeCounterToUah(0L, 5_400_000L));
+        assertEquals(-1L, PowerMath.sysfsChargeCounterToUah(-1L, 5_400_000L));
+    }
+
+    @Test
     public void chargeNodeUnitIsSniffed() {
         // 内核多数给 µAh
         assertEquals(4400, PowerMath.chargeToMah(4_400_000L));

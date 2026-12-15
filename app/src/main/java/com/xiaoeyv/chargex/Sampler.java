@@ -97,6 +97,26 @@ public final class Sampler {
         return sysfs == null ? "-" : sysfs.path();
     }
 
+    /** 官方电荷计换算为 µAh；兼容个别 ROM 以 mAh 上报。 */
+    private long officialChargeUah() {
+        int raw = bat.chargeCounterUah();
+        if (PowerMath.isInvalid(raw)) return -1L;
+        return PowerMath.officialChargeCounterToUah(raw, bat.level(), designMah);
+    }
+
+    /** 电荷计 µAh：优先 BatteryManager，失败时试 sysfs charge_counter。 */
+    private long readChargeUah() {
+        long official = officialChargeUah();
+        if (official > 0L) return official;
+        if (sysfs != null) {
+            long maxUah = designMah > 0 ? designMah * 1200L : 0L;
+            long uah = PowerMath.sysfsChargeCounterToUah(
+                    sysfs.readLong(SysfsSource.NODE_CHARGE_COUNTER), maxUah);
+            if (uah > 0L) return uah;
+        }
+        return Long.MIN_VALUE;
+    }
+
     private void resetChargeCalibration() {
         calSize = 0;
         calNext = 0;
@@ -124,12 +144,11 @@ public final class Sampler {
         }
         if (mono < calSuppressUntil) return Long.MIN_VALUE;
 
-        int chargeUahInt = bat.chargeCounterUah();
-        if (PowerMath.isInvalid(chargeUahInt) || chargeUahInt <= 0) {
+        long chargeUah = officialChargeUah();
+        if (chargeUah <= 0L) {
             resetChargeCalibration();
             return Long.MIN_VALUE;
         }
-        long chargeUah = chargeUahInt;
 
         if (calSize > 0) {
             int prev = (calNext - 1 + CAL_WINDOW) % CAL_WINDOW;
@@ -308,6 +327,7 @@ public final class Sampler {
         reading.health = bat.health();
         reading.level = bat.level();
         reading.sysfs = usedSysfs;
+        reading.chargeUah = readChargeUah();
         reading.rawCurUa = curUa;
         reading.rawVoltMv = mv;
         reading.rawTempTenths = tenths;

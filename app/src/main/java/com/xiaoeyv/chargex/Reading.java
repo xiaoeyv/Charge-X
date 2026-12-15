@@ -20,6 +20,8 @@ public final class Reading {
 
     /** 本帧是否用到了 sysfs 直读 */
     public boolean sysfs;
+    /** 电荷计 µAh；无效 Long.MIN_VALUE。用于跨断档补算健康度积分 */
+    public long chargeUah = Long.MIN_VALUE;
     /** 原始电流 µA（未做符号归一，便于核对硬件约定） */
     public long rawCurUa = Integer.MIN_VALUE;
     public long rawVoltMv = -1;
@@ -41,6 +43,7 @@ public final class Reading {
         health = o.health;
         level = o.level;
         sysfs = o.sysfs;
+        chargeUah = o.chargeUah;
         rawCurUa = o.rawCurUa;
         rawVoltMv = o.rawVoltMv;
         rawTempTenths = o.rawTempTenths;

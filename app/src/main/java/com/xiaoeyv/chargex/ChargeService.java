@@ -80,7 +80,8 @@ public class ChargeService extends Service {
     private void publish(Reading snap) {
         repository.publish(snap);
         container.health().onSample(snap.timeMs, snap.elapsedMs, snap.amp, snap.level,
-                ChargeStatePolicy.isCharging(snap.status), snap.health, snap.tempC);
+                ChargeStatePolicy.isCharging(snap.status), snap.health, snap.tempC,
+                snap.chargeUah);
         updateNotification(snap);
         ChargeWidgetUpdater.onSample(this, snap, repository.isRunning());
     }
