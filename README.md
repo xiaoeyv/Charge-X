@@ -3,7 +3,7 @@
 ### ✨ 实时读取充电电压、电流、温度，自动算功率，估算电池健康，并把采样记录导出成 CSV 的原生 Android 工具 📊
 
 ![Platform](https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white)
-![Version](https://img.shields.io/badge/version-1.1.9-blue)
+![Version](https://img.shields.io/badge/version-1.1.10-blue)
 ![APK](https://img.shields.io/badge/APK-44%20KB-informational)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -230,7 +230,7 @@ Android 没有「健康度 89%」这种公开 API，`EXTRA_HEALTH` 只给良好 
 
 ## 快速体验 / Getting Started
 
-1. 到 [Releases](../../releases) 下载 `Charge-X-1.1.9.apk`
+1. 到 [Releases](../../releases) 下载 `Charge-X-1.1.10.apk`
 2. 传到手机点击安装（首次需允许「安装未知来源应用」）
 3. 打开 App，授予通知权限（用于常驻采样通知）
 4. 插上充电器，界面自动开始记录
@@ -269,11 +269,11 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 打 tag 时额外自动发布（Tag 必须等于 `versionName`）：
 
 ```bash
-git tag v1.1.9
-git push origin v1.1.9
+git tag v1.1.10
+git push origin v1.1.10
 ```
 
-Release 页面会附上 `Charge-X-v1.1.9.apk` 和自动生成的变更说明。
+Release 页面会附上 `Charge-X-v1.1.10.apk` 和自动生成的变更说明。
 
 仓库已配置 `RELEASE_KEYSTORE_BASE64` 等 Secrets，Tag 构建会使用稳定签名。
 本地 release 构建从根目录 `keystore.properties` 读取同一把 key；该文件和 `*.jks` 都已被 `.gitignore` 忽略，
