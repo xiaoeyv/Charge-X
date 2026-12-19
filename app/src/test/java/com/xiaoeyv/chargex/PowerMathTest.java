@@ -329,6 +329,13 @@ public class PowerMathTest {
     }
 
     @Test
+    public void officialChargeCounterRejectsZeroLevelFallback() {
+        // 0% 时不能走量级兜底，否则 µAh 小值会被误乘 1000
+        assertEquals(-1L, PowerMath.officialChargeCounterToUah(5_000, 0, 4600));
+        assertEquals(-1L, PowerMath.officialChargeCounterToUah(15_000, 0, 4600));
+    }
+
+    @Test
     public void sysfsChargeCounterKeepsUahPrecision() {
         // µAh 原样返回，不经过 mAh 取整
         assertEquals(4_399_600L, PowerMath.sysfsChargeCounterToUah(4_399_600L, 5_400_000L));

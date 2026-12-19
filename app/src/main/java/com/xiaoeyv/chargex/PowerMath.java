@@ -263,7 +263,7 @@ public final class PowerMath {
      */
     public static long officialChargeCounterToUah(int raw, int level, int designMah) {
         if (raw <= 0) return -1L;
-        if (designMah > 0 && level > 0 && level <= 100) {
+        if (designMah > 0 && level >= 0 && level <= 100) {
             double expectedMah = designMah * level / 100.0;
             double asMah = raw;
             double asUahMah = raw / 1000.0;

@@ -29,6 +29,8 @@ public final class HealthSession {
     public static final long MAX_GAP_MS = 60_000L;
     /** 断档期间能补算的最大电荷量，超过说明电量计跳变而不是真实充电 */
     public static final double MAX_GAP_CHARGE_MAH = 6_000d;
+    /** 电荷计在充电期间持续这么久不变化，视为卡死，回退到电流积分 */
+    private static final long CHARGE_STUCK_MS = 60_000L;
     /** 低于这个电流视为没在充 */
     public static final double MIN_AMP = 0.05;
 
@@ -56,6 +58,10 @@ public final class HealthSession {
     private long lastElapsedMs = -1L;
     /** 上一帧电荷计 µAh，用于跨断档补算和判断电量跳变 */
     private long lastChargeUah = Long.MIN_VALUE;
+    /** 最近一次电荷计变化（或首次采到）的时间；卡死判定用 */
+    private long lastChargeChangeTs;
+    /** 电荷计卡死期间改用电流积分，直到它重新变化 */
+    private boolean chargeStuck;
     private int lastEstimateMah = -1;
     /** 被离群判据丢掉的次数，用于判断"是误判还是电池真的变了" */
     private int rejected;
@@ -88,9 +94,8 @@ public final class HealthSession {
                         long chargeUah) {
         if (level < 0 || level > 100 || !charging
                 || Double.isNaN(ampA) || ampA <= MIN_AMP) {
-            // 充电中断：不累计、也不推进 lastTs。这样拔线再充会按 Gap 判断旧段是否过期。
+            // 充电中断：不累计、也不推进 lastTs / lastChargeUah。这样拔线再充会按 Gap 判断旧段是否过期。
             lastLevel = level;
-            lastChargeUah = chargeUah > 0 ? chargeUah : Long.MIN_VALUE;
             return -1;
         }
 
@@ -101,9 +106,27 @@ public final class HealthSession {
 
         // 电荷计优先：它能跨过采样断档，也能判断电量跳变是否真的由充电造成。
         double chargeDeltaMah = Double.NaN;
-        if (chargeUah > 0L && lastChargeUah > 0L && chargeUah >= lastChargeUah) {
-            double delta = (chargeUah - lastChargeUah) / 1000.0;
-            if (delta <= MAX_GAP_CHARGE_MAH) chargeDeltaMah = delta;
+        if (chargeUah > 0L && lastChargeUah > 0L) {
+            if (chargeUah > lastChargeUah) {
+                double delta = (chargeUah - lastChargeUah) / 1000.0;
+                if (!chargeStuck && delta <= MAX_GAP_CHARGE_MAH) chargeDeltaMah = delta;
+                chargeStuck = false;
+                lastChargeChangeTs = ts;
+            } else if (chargeUah == lastChargeUah) {
+                if (lastChargeChangeTs <= 0L) lastChargeChangeTs = ts;
+                if (chargeStuck || ts - lastChargeChangeTs > CHARGE_STUCK_MS) {
+                    chargeStuck = true;
+                } else {
+                    chargeDeltaMah = 0d;
+                }
+            } else {
+                // 电量计重置/回落：本帧按电流积分，并重建基准
+                chargeStuck = false;
+                lastChargeChangeTs = ts;
+            }
+        } else if (chargeUah > 0L) {
+            lastChargeChangeTs = ts;
+            chargeStuck = false;
         }
         lastChargeUah = chargeUah > 0L ? chargeUah : Long.MIN_VALUE;
 
@@ -173,13 +196,6 @@ public final class HealthSession {
     }
 
     /**
-     * 单次估计的可信度权重。
-     *
-     * 不是所有 20% 窗口都一样可靠：同样涨 20%，充进 80mAh 和充进 800mAh
-     * 对电量计量化误差的敏感度差一个数量级。这里用「窗口完整度 × 电荷量」
-     * 做一个保守权重，权重只影响融合时的占比，不改变单次估计值。
-     */
-    /**
      * 电荷计能否解释这次电量跳变：按 ΔQ/ΔSOC 反推的容量落在可信区间即可。
      * 不能复用 capacityFromCharge 的 8% 窗口门槛，否则 4~7 个点的真实跳变永远解释不了。
      */
@@ -190,6 +206,13 @@ public final class HealthSession {
                 && cap <= HealthEstimator.MAX_CAPACITY_MAH;
     }
 
+    /**
+     * 单次估计的可信度权重。
+     *
+     * 不是所有 20% 窗口都一样可靠：同样涨 20%，充进 80mAh 和充进 800mAh
+     * 对电量计量化误差的敏感度差一个数量级。这里用「窗口完整度 × 电荷量」
+     * 做一个保守权重，权重只影响融合时的占比，不改变单次估计值。
+     */
     private static double qualityWeight(int delta, double addedMah) {
         double levelFactor = Math.min(1.0, delta / (double) MIN_LEVEL_DELTA);
         double chargeFactor = Math.min(1.0, addedMah / 300.0);
@@ -346,6 +369,8 @@ public final class HealthSession {
         lastTs = 0L;
         lastElapsedMs = -1L;
         lastChargeUah = Long.MIN_VALUE;
+        lastChargeChangeTs = 0L;
+        chargeStuck = false;
         clearHistory();
         lastEstimateMah = -1;
     }
@@ -410,6 +435,8 @@ public final class HealthSession {
         this.lastTs = lastTs;
         this.lastElapsedMs = -1L;
         this.lastChargeUah = lastChargeUah > 0L ? lastChargeUah : Long.MIN_VALUE;
+        this.lastChargeChangeTs = 0L;
+        this.chargeStuck = false;
         this.lastEstimateMah = lastEstimateMah;
         clearHistory();
         if (values == null || weights == null) return;

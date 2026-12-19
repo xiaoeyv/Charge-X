@@ -314,6 +314,40 @@ public class HealthSessionTest {
     }
 
     @Test
+    public void longUnplugResetsSessionEvenWithChargeCounter() {
+        HealthSession s = new HealthSession();
+        s.onSample(T0, 2.0, 50, true, 2_500_000L);
+        long charge = 2_500_000L;
+        for (int i = 1; i <= 100; i++) {
+            charge += 556L;
+            s.onSample(T0 + i * 1000L, 2.0, 51, true, charge);
+        }
+        assertTrue(s.addedMah() > 0);
+
+        // 拔线 5 分钟，电荷计随放电下降
+        long t = T0 + 100_000L;
+        for (int i = 1; i <= 300; i++) {
+            charge -= 556L;
+            s.onSample(t + i * 1000L, -1.0, 50, false, charge);
+        }
+        assertEquals(-1, s.onSample(t + 301_000L, 2.0, 50, true, charge + 1000L));
+        assertEquals(0, s.progressMah());
+        assertEquals(50, s.anchorLevel());
+    }
+
+    @Test
+    public void stuckChargeCounterFallsBackToCurrentIntegration() {
+        HealthSession s = new HealthSession();
+        int last = -1;
+        // 电荷计卡在 2500mAh 不动，但 2A 恒流把电量从 50% 充到 70%
+        for (int i = 0; i <= 1200; i++) {
+            int est = s.onSample(T0 + i * 1000L, 2.0, 50 + i / 60, true, 2_500_000L);
+            if (est > 0) last = est;
+        }
+        assertTrue("卡死电荷计应回退电流积分，实际 " + last, last > 3000 && last < 3400);
+    }
+
+    @Test
     public void restoreWithSamplesKeepsWeightsAndConfidence() {
         HealthSession s = new HealthSession();
         s.restoreWithSamples(64, 100.0, T0,
